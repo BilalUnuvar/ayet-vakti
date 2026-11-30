@@ -1,0 +1,36 @@
+name: Ayet Vakti
+on:
+  push:
+    paths: ['.github/workflows/gunluk.yml', 'ayet.py']
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ayet-vakti
+  cancel-in-progress: false
+jobs:
+  gunluk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Ücretsiz çalışma ortamını hazırla
+        run: |
+          python -m pip install --quiet pillow requests
+          git config user.name 'Ayet Vakti'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Günün ayetini hazırla ve bağlı hesaplara gönder
+        env:
+          LIVE: ${{ github.event_name != 'push' && vars.YAYIN_AKTIF == 'evet' }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHANNEL: ${{ vars.TG_CHANNEL }}
+          FB_PAGE: ${{ vars.FB_PAGE }}
+          FB_TOKEN: ${{ secrets.FB_TOKEN }}
+          IG_USER: ${{ vars.IG_USER }}
+          TH_USER: ${{ vars.TH_USER }}
+          TH_TOKEN: ${{ secrets.TH_TOKEN }}
+        run: python ayet.py
