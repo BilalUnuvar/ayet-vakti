@@ -1,0 +1,152 @@
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from zoneinfo import ZoneInfo
+
+import requests
+from PIL import Image, ImageDraw, ImageFont
+
+DAY = dt.datetime.now(ZoneInfo('Europe/Istanbul')).date()
+ROOT = Path('gunluk') / DAY.isoformat()
+KEY = 'turkish_shaban'
+API = 'https://quranenc.com/api/v1'
+VERSES = [(94, 5), (2, 152), (53, 39), (20, 114), (93, 11), (55, 60), (49, 10), (16, 128), (17, 53), (40, 60), (2, 153), (21, 107), (39, 53), (30, 21), (42, 43), (7, 199), (3, 134), (65, 3), (29, 69), (16, 90), (24, 22), (31, 18), (17, 37), (13, 28), (2, 186), (11, 115), (3, 159), (7, 56), (49, 13), (57, 18), (4, 36)]
+
+
+def source():
+    chapter, verse = VERSES[(DAY - dt.date(2026, 11, 30)).days % len(VERSES)]
+    def get(path):
+        response = requests.get(API + path, timeout=45)
+        response.raise_for_status()
+        return response.json()
+    editions = get('/translations/list/tr')['translations']
+    version = next(x['version'] for x in editions if x['key'] == KEY)
+    row = get(f'/translation/aya/{KEY}/{chapter}/{verse}')['result']
+    assert (int(row['sura']), int(row['aya'])) == (chapter, verse)
+    arabic, meal = row['arabic_text'].strip(), row['translation'].strip()
+    assert arabic and meal and version
+    link = f'https://quranenc.com/tr/browse/{KEY}/{chapter}#{verse}'
+    reference = f'{chapter}. sûre · {verse}. ayet'
+    credit = f'Şaban Piriş meali · QuranEnc.com · v{version}'
+    note = (row.get('footnotes') or '').strip()
+    caption = '\n\n'.join(filter(None, [reference, arabic, meal, note, credit, link]))
+    return meal, reference, credit, caption
+
+
+def card(meal, reference, credit):
+    image = Image.new('RGB', (1080, 1080), '#153C37')
+    draw = ImageDraw.Draw(image)
+    def font(size, serif=False):
+        family = 'DejaVuSerif' if serif else 'DejaVuSans'
+        return ImageFont.truetype(f'/usr/share/fonts/truetype/dejavu/{family}.ttf', size)
+    draw.rectangle((44, 44, 1036, 1036), outline='#BDA575', width=2)
+    draw.text((86, 92), 'AYET VAKTİ', font=font(32), fill='#DAC697')
+    draw.text((86, 169), reference, font=font(32), fill='white')
+    for size in range(64, 23, -2):
+        face = font(size, True)
+        lines = ['']
+        for word in meal.split():
+            candidate = (lines[-1] + ' ' + word).strip()
+            if lines[-1] and draw.textlength(candidate, font=face) > 898:
+                lines.append(word)
+            else:
+                lines[-1] = candidate
+        height = len(lines) * (size + 18)
+        if height <= 620 and all(draw.textlength(line, font=face) <= 898 for line in lines):
+            break
+    else:
+        raise ValueError('Meal görsele sığmıyor')
+    for i, line in enumerate(lines):
+        draw.text((86, 245 + (620-height)//2 + i*(size+18)), line, font=face, fill='#FFF7E9')
+    draw.line((86, 920, 990, 920), fill='#BDA575', width=2)
+    draw.text((86, 955), credit, font=font(25), fill='#DAC697')
+    image.save(ROOT / 'ayet.jpg', quality=92)
+
+
+def checkpoint(message):
+    subprocess.run(['git','add',str(ROOT)],check=True)
+    if subprocess.run(['git','diff','--cached','--quiet']).returncode:
+        subprocess.run(['git','commit','-m',message],check=True)
+    subprocess.run(['git','push','origin','HEAD:main'],check=True)
+
+
+def call(url, token=None, data=None, params=None):
+    headers = {'Authorization':'Bearer '+token} if token else {}
+    response = requests.request('POST' if data is not None else 'GET', url, headers=headers, data=data, params=params, timeout=60)
+    if not response.ok:
+        raise RuntimeError(f'Platform HTTP {response.status_code}')
+    return response.json()
+
+
+def publish(platform, url, caption):
+    env = os.environ
+    if platform == 'telegram':
+        result = call('https://api.telegram.org/bot'+env['TG_TOKEN']+'/sendPhoto', data={'chat_id':env['TG_CHANNEL'],'photo':url,'caption':caption})
+        return result['result']['message_id']
+    graph = 'https://graph.facebook.com/v24.0/'
+    if platform == 'facebook':
+        return call(graph+env['FB_PAGE']+'/photos',env['FB_TOKEN'],{'url':url,'caption':caption})['id']
+    threads = platform == 'threads'
+    base = 'https://graph.threads.net/v1.0/' if threads else graph
+    user, token = (env['TH_USER'],env['TH_TOKEN']) if threads else (env['IG_USER'],env['FB_TOKEN'])
+    if threads and len(caption)>500:
+        parts=caption.split('\n\n')
+        caption='\n\n'.join([parts[0],parts[-2],parts[-1]])
+    payload = {'media_type':'IMAGE','image_url':url,'text':caption} if threads else {'image_url':url,'caption':caption}
+    container = call(base+user+('/threads' if threads else '/media'),token,payload)['id']
+    field = 'status' if threads else 'status_code'
+    for _ in range(15):
+        status=call(base+container,token,params={'fields':field})[field]
+        if status=='FINISHED':
+            return call(base+user+('/threads_publish' if threads else '/media_publish'),token,{'creation_id':container})['id']
+        if status in ('ERROR','EXPIRED'):
+            break
+        time.sleep(5)
+    raise RuntimeError('Görsel işlenemedi')
+
+
+def main():
+    ROOT.mkdir(parents=True,exist_ok=True)
+    textfile=ROOT/'metin.txt'
+    if not textfile.exists():
+        meal, ref, credit, caption=source()
+        card(meal,ref,credit)
+        textfile.write_text(caption,encoding='utf-8')
+    checkpoint('Günün ayeti · '+str(DAY))
+    if os.environ.get('LIVE')!='true':
+        return
+    caption=textfile.read_text(encoding='utf-8')
+    sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+    url=f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{sha}/{ROOT}/ayet.jpg"
+    ready={'telegram':['TG_TOKEN','TG_CHANNEL'],'facebook':['FB_TOKEN','FB_PAGE'],'instagram':['FB_TOKEN','IG_USER'],'threads':['TH_TOKEN','TH_USER']}
+    failed=[]
+    for name, keys in ready.items():
+        receipt=ROOT/(name+'.json')
+        if receipt.exists():
+            if json.loads(receipt.read_text())['state']!='published':
+                failed.append(name)
+            continue
+        if not all(os.environ.get(k) for k in keys):
+            print(name,'bağlantısı bekleniyor')
+            failed.append(name)
+            continue
+        receipt.write_text(json.dumps({'state':'pending'}))
+        checkpoint(name+' · gönderim başladı')
+        try:
+            post_id=publish(name,url,caption)
+        except Exception as error:
+            print(name,type(error).__name__,'· gönderim kontrol edilmeli')
+            failed.append(name)
+            continue
+        receipt.write_text(json.dumps({'state':'published','id':str(post_id)}))
+        checkpoint(name+' · yayımlandı')
+    if failed:
+        sys.exit('Kontrol gereken platformlar: '+', '.join(failed))
+
+
+if __name__=='__main__':
+    main()
