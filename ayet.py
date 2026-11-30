@@ -34,37 +34,49 @@ def source():
     credit = f'Şaban Piriş meali · QuranEnc.com · v{version}'
     note = (row.get('footnotes') or '').strip()
     caption = '\n\n'.join(filter(None, [reference, arabic, meal, note, credit, link]))
-    return meal, reference, credit, caption
+    return caption
 
 
-def card(meal, reference, credit):
+def card(arabic, meal, reference, credit):
     image = Image.new('RGB', (1080, 1080), '#153C37')
     draw = ImageDraw.Draw(image)
-    def font(size, serif=False):
-        family = 'DejaVuSerif' if serif else 'DejaVuSans'
-        return ImageFont.truetype(f'/usr/share/fonts/truetype/dejavu/{family}.ttf', size)
-    draw.rectangle((44, 44, 1036, 1036), outline='#BDA575', width=2)
-    draw.text((86, 92), 'AYET VAKTİ', font=font(32), fill='#DAC697')
-    draw.text((86, 169), reference, font=font(32), fill='white')
-    for size in range(64, 23, -2):
-        face = font(size, True)
-        lines = ['']
-        for word in meal.split():
-            candidate = (lines[-1] + ' ' + word).strip()
-            if lines[-1] and draw.textlength(candidate, font=face) > 898:
-                lines.append(word)
-            else:
-                lines[-1] = candidate
-        height = len(lines) * (size + 18)
-        if height <= 620 and all(draw.textlength(line, font=face) <= 898 for line in lines):
-            break
-    else:
-        raise ValueError('Meal görsele sığmıyor')
-    for i, line in enumerate(lines):
-        draw.text((86, 245 + (620-height)//2 + i*(size+18)), line, font=face, fill='#FFF7E9')
-    draw.line((86, 920, 990, 920), fill='#BDA575', width=2)
-    draw.text((86, 955), credit, font=font(25), fill='#DAC697')
-    image.save(ROOT / 'ayet.jpg', quality=92)
+    gold, cream = '#DAC697', '#FFF7E9'
+    fonts = Path('/usr/share/fonts/truetype')
+    sans = fonts / 'dejavu/DejaVuSans.ttf'
+    serif = fonts / 'dejavu/DejaVuSerif.ttf'
+    naskh = fonts / 'noto/NotoNaskhArabic-Regular.ttf'
+
+    def centered_block(text, family, max_size, top, bottom, direction, language):
+        for size in range(max_size, 19, -2):
+            face = ImageFont.truetype(str(family), size, layout_engine=ImageFont.Layout.RAQM)
+            options = {'font': face, 'direction': direction, 'language': language}
+            lines = ['']
+            for word in text.split():
+                candidate = (lines[-1] + ' ' + word).strip()
+                if lines[-1] and draw.textlength(candidate, **options) > 900:
+                    lines.append(word)
+                else:
+                    lines[-1] = candidate
+            boxes = [draw.textbbox((0, 0), line, **options) for line in lines]
+            gap = max(10, size // 4)
+            height = sum(box[3] - box[1] for box in boxes) + gap * (len(lines) - 1)
+            if height <= bottom - top and all(box[2] - box[0] <= 900 for box in boxes):
+                y = top + (bottom - top - height) / 2
+                for line, (left, upper, right, lower) in zip(lines, boxes):
+                    x = (1080 - (right - left)) / 2 - left
+                    draw.text((x, y - upper), line, fill=cream, **options)
+                    y += lower - upper + gap
+                return
+        raise ValueError('Ayet veya meal görsele sığmıyor')
+
+    draw.rectangle((48, 48, 1032, 1032), outline=gold, width=2)
+    draw.text((540, 134), 'AYET VAKTİ', font=ImageFont.truetype(str(sans), 32), fill=gold, anchor='mm')
+    draw.text((540, 228), reference, font=ImageFont.truetype(str(sans), 36), fill=cream, anchor='mm')
+    centered_block(arabic, naskh, 98, 295, 555, 'rtl', 'ar')
+    draw.line((410, 586, 670, 586), fill=gold, width=2)
+    centered_block(meal, serif, 57, 630, 887, 'ltr', 'tr')
+    draw.text((540, 956), credit, font=ImageFont.truetype(str(sans), 24), fill=gold, anchor='mm')
+    image.save(ROOT / 'ayet.jpg', quality=95)
 
 
 def checkpoint(message):
@@ -113,13 +125,13 @@ def main():
     ROOT.mkdir(parents=True,exist_ok=True)
     textfile=ROOT/'metin.txt'
     if not textfile.exists():
-        meal, ref, credit, caption=source()
-        card(meal,ref,credit)
-        textfile.write_text(caption,encoding='utf-8')
+        textfile.write_text(source(), encoding='utf-8')
+    caption = textfile.read_text(encoding='utf-8')
+    reference, arabic, meal, *_, credit, link = caption.split('\n\n')
+    card(arabic, meal, reference, credit)
     checkpoint('Günün ayeti · '+str(DAY))
     if os.environ.get('LIVE')!='true':
         return
-    caption=textfile.read_text(encoding='utf-8')
     sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
     url=f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{sha}/{ROOT}/ayet.jpg"
     ready={'telegram':['TG_TOKEN','TG_CHANNEL'],'facebook':['FB_TOKEN','FB_PAGE'],'instagram':['FB_TOKEN','IG_USER'],'threads':['TH_TOKEN','TH_USER']}
