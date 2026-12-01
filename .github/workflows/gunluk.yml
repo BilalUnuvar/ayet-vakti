@@ -3,7 +3,10 @@ on:
   push:
     paths: ['.github/workflows/gunluk.yml', 'ayet.py']
   schedule:
-    - cron: '17 6 * * *'
+    - cron: '0 5 * * *'
+    - cron: '0 9 * * *'
+    - cron: '0 13 * * *'
+    - cron: '0 17 * * *'
   workflow_dispatch:
 permissions:
   contents: write
@@ -27,6 +30,8 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
       - name: Günün ayetini hazırla ve bağlı hesaplara gönder
         env:
+          SCHEDULE: ${{ github.event.schedule }}
+          GH_TOKEN: ${{ github.token }}
           LIVE: ${{ github.event_name != 'push' && vars.YAYIN_AKTIF == 'evet' }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHANNEL: ${{ vars.TG_CHANNEL }}
@@ -35,4 +40,7 @@ jobs:
           IG_USER: ${{ vars.IG_USER }}
           TH_USER: ${{ vars.TH_USER }}
           TH_TOKEN: ${{ secrets.TH_TOKEN }}
-        run: python ayet.py
+        run: |
+          RUN_CREATED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          export RUN_CREATED_AT
+          python ayet.py
