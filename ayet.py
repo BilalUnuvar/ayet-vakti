@@ -20,14 +20,14 @@ if schedule:
 else:
     hour = max((h for h in HOURS if h <= now.hour), default=20)
 DAY = now.date() - dt.timedelta(days=int(now.hour < hour))
-ROOT = Path('gunluk') / DAY.isoformat() / f'{hour:02d}00'
+
 KEY = 'turkish_shaban'
 API = 'https://quranenc.com/api/v1'
 VERSES = [(94, 5), (2, 152), (53, 39), (20, 114), (93, 11), (55, 60), (49, 10), (16, 128), (17, 53), (40, 60), (2, 153), (21, 107), (39, 53), (30, 21), (42, 43), (7, 199), (3, 134), (65, 3), (29, 69), (16, 90), (24, 22), (31, 18), (17, 37), (13, 28), (2, 186), (11, 115), (3, 159), (7, 56), (49, 13), (57, 18), (4, 36)]
 
 
-def source():
-    chapter, verse = VERSES[((DAY - dt.date(2026, 12, 1)).days * len(HOURS) + HOURS.index(hour) + 1) % len(VERSES)]
+def source(day, slot_hour):
+    chapter, verse = VERSES[((day - dt.date(2026, 12, 1)).days * len(HOURS) + HOURS.index(slot_hour) + 1) % len(VERSES)]
     def get(path):
         response = requests.get(API + path, timeout=45)
         response.raise_for_status()
@@ -46,7 +46,7 @@ def source():
     return caption
 
 
-def card(arabic, meal, reference, credit):
+def card(root, arabic, meal, reference, credit):
     image = Image.new('RGB', (1080, 1080), '#153C37')
     draw = ImageDraw.Draw(image)
     gold, cream = '#DAC697', '#FFF7E9'
@@ -85,11 +85,11 @@ def card(arabic, meal, reference, credit):
     draw.line((410, 586, 670, 586), fill=gold, width=2)
     centered_block(meal, serif, 57, 630, 887, 'ltr', 'tr')
     draw.text((540, 956), credit, font=ImageFont.truetype(str(sans), 24), fill=gold, anchor='mm')
-    image.save(ROOT / 'ayet.jpg', quality=95)
+    image.save(root / 'ayet.jpg', quality=95)
 
 
-def checkpoint(message):
-    subprocess.run(['git','add',str(ROOT)],check=True)
+def checkpoint(root, message):
+    subprocess.run(['git','add',str(root)],check=True)
     if subprocess.run(['git','diff','--cached','--quiet']).returncode:
         subprocess.run(['git','commit','-m',message],check=True)
     subprocess.run(['git','push','origin','HEAD:main'],check=True)
@@ -109,14 +109,17 @@ def call(url, token=None, data=None, params=None):
     return response.json()
 
 
-def publish(platform, url, caption):
+def publish(platform, url, caption, scheduled_at=None):
     env = os.environ
     if platform == 'telegram':
         result = call('https://api.telegram.org/bot'+env['TG_TOKEN']+'/sendPhoto', data={'chat_id':env['TG_CHANNEL'],'photo':url,'caption':caption})
         return result['result']['message_id']
     graph = 'https://graph.facebook.com/v24.0/'
     if platform == 'facebook':
-        return call(graph+env['FB_PAGE']+'/photos',env['FB_TOKEN'],{'url':url,'caption':caption})['id']
+        payload = {'url': url, 'caption': caption}
+        if scheduled_at is not None:
+            payload.update(published='false', scheduled_publish_time=int(scheduled_at.timestamp()), unpublished_content_type='SCHEDULED')
+        return call(graph+env['FB_PAGE']+'/photos', env['FB_TOKEN'], payload)['id']
     threads = platform == 'threads'
     base = 'https://graph.threads.net/v1.0/' if threads else graph
     user, token = (env['TH_USER'],env['TH_TOKEN']) if threads else (env['IG_USER'],env['FB_TOKEN'])
@@ -136,29 +139,31 @@ def publish(platform, url, caption):
     raise RuntimeError('Görsel işlenemedi')
 
 
-def main():
-    ROOT.mkdir(parents=True,exist_ok=True)
-    textfile=ROOT/'metin.txt'
+def process_slot(day, slot_hour, scheduled_at=None):
+    root = Path('gunluk') / day.isoformat() / f'{slot_hour:02d}00'
+    if scheduled_at and (root / 'facebook.json').exists():
+        state = json.loads((root / 'facebook.json').read_text())['state']
+        return state in ('scheduled', 'published')
+    root.mkdir(parents=True,exist_ok=True)
+    textfile=root/'metin.txt'
     if not textfile.exists():
-        textfile.write_text(source(), encoding='utf-8')
+        textfile.write_text(source(day, slot_hour), encoding='utf-8')
     caption = textfile.read_text(encoding='utf-8')
     reference, arabic, meal, *_, credit, link = caption.split('\n\n')
-    card(arabic, meal, reference, credit)
-    checkpoint('Günün ayeti · '+str(DAY))
-    if os.environ.get('FB_TOKEN') and os.environ.get('FB_PAGE'):
-        page = call('https://graph.facebook.com/v24.0/me', os.environ['FB_TOKEN'], params={'fields':'id'})
-        if page.get('id') != os.environ['FB_PAGE']:
-            sys.exit('Facebook anahtarı, yapılandırılmış sayfaya ait değil')
+    card(root, arabic, meal, reference, credit)
+    checkpoint(root, 'Ayet görseli · '+str(root))
     if os.environ.get('LIVE')!='true':
-        return
+        return True
     sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
-    url=f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{sha}/{ROOT}/ayet.jpg"
+    url=f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{sha}/{root}/ayet.jpg"
     ready={'telegram':['TG_TOKEN','TG_CHANNEL'],'facebook':['FB_TOKEN','FB_PAGE'],'instagram':['FB_TOKEN','IG_USER'],'threads':['TH_TOKEN','TH_USER']}
     failed=[]
     for name, keys in ready.items():
-        receipt=ROOT/(name+'.json')
+        if scheduled_at and name != 'facebook':
+            continue
+        receipt=root/(name+'.json')
         if receipt.exists():
-            if json.loads(receipt.read_text())['state']!='published':
+            if json.loads(receipt.read_text())['state'] not in ('published', 'scheduled'):
                 failed.append(name)
             continue
         if not all(os.environ.get(k) for k in keys):
@@ -167,17 +172,34 @@ def main():
                 failed.append(name)
             continue
         receipt.write_text(json.dumps({'state':'pending'}))
-        checkpoint(name+' · gönderim başladı')
+        checkpoint(root, name+' · gönderim başladı')
         try:
-            post_id=publish(name,url,caption)
+            post_id=publish(name,url,caption,scheduled_at)
         except Exception as error:
             print(name,type(error).__name__,'· gönderim kontrol edilmeli')
             failed.append(name)
             continue
         receipt.write_text(json.dumps({'state':'published','id':str(post_id)}))
         checkpoint(name+' · yayımlandı')
-    if failed:
-        sys.exit('Kontrol gereken platformlar: '+', '.join(failed))
+    return not failed
+
+
+def main():
+    if os.environ.get('FB_TOKEN') and os.environ.get('FB_PAGE'):
+        page = call('https://graph.facebook.com/v24.0/me', os.environ['FB_TOKEN'], params={'fields':'id'})
+        if page.get('id') != os.environ['FB_PAGE']:
+            sys.exit('Facebook anahtarı, yapılandırılmış sayfaya ait değil')
+    success = process_slot(DAY, hour)
+    if os.environ.get('LIVE') == 'true':
+        current = dt.datetime.now(ZONE)
+        for day in (current.date(), current.date() + dt.timedelta(days=1)):
+            for slot_hour in HOURS:
+                target = dt.datetime.combine(day, dt.time(slot_hour), tzinfo=ZONE)
+                if dt.timedelta(minutes=20) <= target - current <= dt.timedelta(days=1):
+                    if not process_slot(day, slot_hour, target):
+                        success = False
+    if not success:
+        sys.exit('Gönderim kayıtlarını kontrol edin')
 
 
 if __name__=='__main__':
