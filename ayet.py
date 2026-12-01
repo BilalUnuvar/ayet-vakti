@@ -99,7 +99,13 @@ def call(url, token=None, data=None, params=None):
     headers = {'Authorization':'Bearer '+token} if token else {}
     response = requests.request('POST' if data is not None else 'GET', url, headers=headers, data=data, params=params, timeout=60)
     if not response.ok:
-        raise RuntimeError(f'Platform HTTP {response.status_code}')
+        details = response.json().get('error', {}) if 'json' in response.headers.get('Content-Type','') else {}
+        if not isinstance(details, dict):
+            details = {}
+        code = details.get('code')
+        subcode = details.get('error_subcode')
+        print(f'Platform HTTP {response.status_code}, kod={code}, alt kod={subcode}')
+        raise RuntimeError('Platform isteği reddetti')
     return response.json()
 
 
@@ -139,6 +145,10 @@ def main():
     reference, arabic, meal, *_, credit, link = caption.split('\n\n')
     card(arabic, meal, reference, credit)
     checkpoint('Günün ayeti · '+str(DAY))
+    if os.environ.get('FB_TOKEN') and os.environ.get('FB_PAGE'):
+        page = call('https://graph.facebook.com/v24.0/me', os.environ['FB_TOKEN'], params={'fields':'id'})
+        if page.get('id') != os.environ['FB_PAGE']:
+            sys.exit('Facebook anahtarı, yapılandırılmış sayfaya ait değil')
     if os.environ.get('LIVE')!='true':
         return
     sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
@@ -153,7 +163,8 @@ def main():
             continue
         if not all(os.environ.get(k) for k in keys):
             print(name,'bağlantısı bekleniyor')
-            failed.append(name)
+            if name == 'facebook':
+                failed.append(name)
             continue
         receipt.write_text(json.dumps({'state':'pending'}))
         checkpoint(name+' · gönderim başladı')
