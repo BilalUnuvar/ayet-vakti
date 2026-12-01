@@ -10,15 +10,24 @@ from zoneinfo import ZoneInfo
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
-DAY = dt.datetime.now(ZoneInfo('Europe/Istanbul')).date()
-ROOT = Path('gunluk') / DAY.isoformat()
+ZONE = ZoneInfo('Europe/Istanbul')
+HOURS = (8, 12, 16, 20)
+created_at = os.environ.get('RUN_CREATED_AT')
+now = dt.datetime.fromisoformat(created_at.replace('Z', '+00:00')).astimezone(ZONE) if created_at else dt.datetime.now(ZONE)
+schedule = os.environ.get('SCHEDULE')
+if schedule:
+    hour = {f'0 {h - 3} * * *': h for h in HOURS}[schedule]
+else:
+    hour = max((h for h in HOURS if h <= now.hour), default=20)
+DAY = now.date() - dt.timedelta(days=int(now.hour < hour))
+ROOT = Path('gunluk') / DAY.isoformat() / f'{hour:02d}00'
 KEY = 'turkish_shaban'
 API = 'https://quranenc.com/api/v1'
 VERSES = [(94, 5), (2, 152), (53, 39), (20, 114), (93, 11), (55, 60), (49, 10), (16, 128), (17, 53), (40, 60), (2, 153), (21, 107), (39, 53), (30, 21), (42, 43), (7, 199), (3, 134), (65, 3), (29, 69), (16, 90), (24, 22), (31, 18), (17, 37), (13, 28), (2, 186), (11, 115), (3, 159), (7, 56), (49, 13), (57, 18), (4, 36)]
 
 
 def source():
-    chapter, verse = VERSES[(DAY - dt.date(2026, 11, 30)).days % len(VERSES)]
+    chapter, verse = VERSES[((DAY - dt.date(2026, 12, 1)).days * len(HOURS) + HOURS.index(hour) + 1) % len(VERSES)]
     def get(path):
         response = requests.get(API + path, timeout=45)
         response.raise_for_status()
