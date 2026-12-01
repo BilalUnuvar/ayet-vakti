@@ -143,6 +143,16 @@ def process_slot(day, slot_hour, scheduled_at=None):
     root = Path('gunluk') / day.isoformat() / f'{slot_hour:02d}00'
     if scheduled_at and (root / 'facebook.json').exists():
         state = json.loads((root / 'facebook.json').read_text())['state']
+        if state == 'pending':
+            env = os.environ
+            posts = call('https://graph.facebook.com/v24.0/'+env['FB_PAGE']+'/scheduled_posts', env['FB_TOKEN'], params={'fields':'id,scheduled_publish_time,message','limit':100})
+            caption = (root / 'metin.txt').read_text(encoding='utf-8')
+            for post in posts['data']:
+                if int(post['scheduled_publish_time']) == int(scheduled_at.timestamp()) and post.get('message','').strip() == caption.strip():
+                    record = {'state':'scheduled', 'id':post['id'], 'scheduled_at':scheduled_at.isoformat()}
+                    (root / 'facebook.json').write_text(json.dumps(record))
+                    checkpoint(root, 'Facebook planlama kaydı doğrulandı')
+                    return True
         return state in ('scheduled', 'published')
     root.mkdir(parents=True,exist_ok=True)
     textfile=root/'metin.txt'
@@ -179,8 +189,11 @@ def process_slot(day, slot_hour, scheduled_at=None):
             print(name,type(error).__name__,'· gönderim kontrol edilmeli')
             failed.append(name)
             continue
-        receipt.write_text(json.dumps({'state':'published','id':str(post_id)}))
-        checkpoint(name+' · yayımlandı')
+        result = {'state': 'published', 'id': str(post_id)}
+        if scheduled_at:
+            result.update(state='scheduled', scheduled_at=scheduled_at.isoformat())
+        receipt.write_text(json.dumps(result))
+        checkpoint(root, name+' · '+result['state'])
     return not failed
 
 
