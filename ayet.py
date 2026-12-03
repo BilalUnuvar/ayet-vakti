@@ -46,46 +46,85 @@ def source(day, slot_hour):
     return caption
 
 
+CHAPTER_NAMES = {
+    2: 'Bakara', 3: 'Âl-i İmrân', 4: 'Nisâ', 7: 'A’râf', 11: 'Hûd',
+    13: 'Ra’d', 16: 'Nahl', 17: 'İsrâ', 20: 'Tâhâ', 21: 'Enbiyâ',
+    24: 'Nûr', 29: 'Ankebût', 30: 'Rûm', 31: 'Lokmân', 39: 'Zümer',
+    40: 'Mü’min', 42: 'Şûrâ', 49: 'Hucurât', 53: 'Necm', 55: 'Rahmân',
+    57: 'Hadîd', 65: 'Talâk', 93: 'Duhâ', 94: 'İnşirâh',
+}
+
+
 def card(root, arabic, meal, reference, credit):
-    image = Image.new('RGB', (1080, 1080), '#153C37')
+    width, height = 1080, 1350
+    left, right = 82, 998
+    green, paper, gold = '#133E38', '#F7F2E8', '#DCC28C'
+    image = Image.new('RGB', (width, height), green)
     draw = ImageDraw.Draw(image)
-    gold, cream = '#DAC697', '#FFF7E9'
     fonts = Path('/usr/share/fonts/truetype')
     sans = fonts / 'dejavu/DejaVuSans.ttf'
     serif = fonts / 'dejavu/DejaVuSerif.ttf'
     naskh = fonts / 'noto/NotoNaskhArabic-Regular.ttf'
 
-    def centered_block(text, family, max_size, top, bottom, direction, language):
+    def draw_passage(text, family, max_size, top, bottom, direction, language, color):
+        words = text.split()
+        if not words:
+            raise ValueError('Ayet metni veya meal boş')
         for size in range(max_size, 19, -2):
             face = ImageFont.truetype(str(family), size, layout_engine=ImageFont.Layout.RAQM)
             options = {'font': face, 'direction': direction, 'language': language}
-            lines = ['']
-            for word in text.split():
-                candidate = (lines[-1] + ' ' + word).strip()
-                if lines[-1] and draw.textlength(candidate, **options) > 900:
-                    lines.append(word)
-                else:
+            lines = [words[0]]
+            for word in words[1:]:
+                candidate = lines[-1] + ' ' + word
+                if draw.textlength(candidate, **options) <= right - left:
                     lines[-1] = candidate
-            boxes = [draw.textbbox((0, 0), line, **options) for line in lines]
-            gap = max(10, size // 4)
-            height = sum(box[3] - box[1] for box in boxes) + gap * (len(lines) - 1)
-            if height <= bottom - top and all(box[2] - box[0] <= 900 for box in boxes):
-                y = top + (bottom - top - height) / 2
-                for line, (left, upper, right, lower) in zip(lines, boxes):
-                    x = (1080 - (right - left)) / 2 - left
-                    draw.text((x, y - upper), line, fill=cream, **options)
-                    y += lower - upper + gap
-                return
-        raise ValueError('Ayet veya meal görsele sığmıyor')
+                else:
+                    lines.append(word)
+            boxes = [draw.textbbox((0, 0), line, anchor='ls', **options) for line in lines]
+            if any(x1 - x0 > right - left for x0, _, x1, _ in boxes):
+                continue
+            # Keep a common baseline grid, with room for every Arabic vowel mark.
+            ink_height = max(b[3] for b in boxes) - min(b[1] for b in boxes)
+            step = max(round(size * 1.35), ink_height + max(6, size // 7))
+            first = min(i * step + b[1] for i, b in enumerate(boxes))
+            last = max(i * step + b[3] for i, b in enumerate(boxes))
+            if last - first > bottom - top:
+                continue
+            baseline = round((top + bottom - first - last) / 2)
+            for line, (x0, _, x1, _) in zip(lines, boxes):
+                x = round((width - x0 - x1) / 2) if direction == 'rtl' else left - x0
+                draw.text((x, baseline), line, anchor='ls', fill=color, **options)
+                baseline += step
+            return
+        raise ValueError(f'{reference} için {language} metni görsele sığmıyor')
 
-    draw.rectangle((48, 48, 1032, 1032), outline=gold, width=2)
-    draw.text((540, 134), 'AYET VAKTİ', font=ImageFont.truetype(str(sans), 32), fill=gold, anchor='mm')
-    draw.text((540, 228), reference, font=ImageFont.truetype(str(sans), 36), fill=cream, anchor='mm')
-    centered_block(arabic, naskh, 98, 295, 555, 'rtl', 'ar')
-    draw.line((410, 586, 670, 586), fill=gold, width=2)
-    centered_block(meal, serif, 57, 630, 887, 'ltr', 'tr')
-    draw.text((540, 956), credit, font=ImageFont.truetype(str(sans), 24), fill=gold, anchor='mm')
-    image.save(root / 'ayet.jpg', quality=95)
+    # A small horizon motif and a hairline keep the header clear of the verse.
+    horizon_x, horizon_y = 953, 96
+    for radius in (17, 29, 41):
+        draw.arc((horizon_x-radius, horizon_y-radius, horizon_x+radius, horizon_y+radius),
+                 180, 360, fill=gold, width=2)
+    draw.line((horizon_x-46, horizon_y, horizon_x+46, horizon_y), fill=gold, width=2)
+    draw.text((left, 85), 'Ayet Vakti Ankara', font=ImageFont.truetype(str(sans), 34),
+              fill=paper, anchor='lm')
+    draw.line((left, 140, right, 140), fill='#497068', width=2)
+    draw_passage(arabic, naskh, 112, 170, 644, 'rtl', 'ar', paper)
+
+    draw.rectangle((0, 686, width-1, height-1), fill=paper)
+    draw.rectangle((left, 686, left+105, 692), fill='#AD8346')
+    chapter_text, _, verse_text = reference.partition(' · ')
+    number = chapter_text.partition('.')[0]
+    name = CHAPTER_NAMES.get(int(number)) if number.isdecimal() else None
+    title = f'{name} Suresi' if name else chapter_text
+    draw.text((left, 770), title, font=ImageFont.truetype(str(serif), 50), fill=green, anchor='lm')
+    draw.text((right, 770), verse_text, font=ImageFont.truetype(str(sans), 31), fill='#4C665C', anchor='rm')
+    draw_passage(meal, sans, 60, 825, 1204, 'ltr', 'tr', '#193B31')
+
+    draw.line((left, 1247, right, 1247), fill='#C9C7B6', width=2)
+    translator, _, edition = credit.partition(' · ')
+    source_font = ImageFont.truetype(str(sans), 25)
+    draw.text((left, 1291), translator, font=source_font, fill='#455D50', anchor='lm')
+    draw.text((right, 1291), edition, font=source_font, fill='#455D50', anchor='rm')
+    image.save(root / 'ayet.jpg', quality=95, subsampling=0)
 
 
 def checkpoint(root, message):
@@ -160,7 +199,9 @@ def process_slot(day, slot_hour, scheduled_at=None):
         textfile.write_text(source(day, slot_hour), encoding='utf-8')
     caption = textfile.read_text(encoding='utf-8')
     reference, arabic, meal, *_, credit, link = caption.split('\n\n')
-    card(root, arabic, meal, reference, credit)
+    # A receipt points to the image that was actually sent to the platform.
+    if not (root / 'ayet.jpg').exists() or not any(root.glob('*.json')):
+        card(root, arabic, meal, reference, credit)
     checkpoint(root, 'Ayet görseli · '+str(root))
     if os.environ.get('LIVE')!='true':
         return True
@@ -198,7 +239,7 @@ def process_slot(day, slot_hour, scheduled_at=None):
 
 
 def main():
-    if os.environ.get('FB_TOKEN') and os.environ.get('FB_PAGE'):
+    if os.environ.get('LIVE') == 'true' and os.environ.get('FB_TOKEN') and os.environ.get('FB_PAGE'):
         page = call('https://graph.facebook.com/v24.0/me', os.environ['FB_TOKEN'], params={'fields':'id'})
         if page.get('id') != os.environ['FB_PAGE']:
             sys.exit('Facebook anahtarı, yapılandırılmış sayfaya ait değil')
